@@ -883,11 +883,7 @@ impl MailWindow {
         );
         // Trash restores to the inbox; archived mail goes back there too.
         let to_inbox = matches!(role, Role::Trash | Role::Archive | Role::All)
-            .then(|| {
-                self.account()
-                    .and_then(|a| self.tree.role_folder(a, Role::Inbox))
-            })
-            .flatten();
+            && self.tree.role_folder(row.account, Role::Inbox).is_some();
 
         // What fits the folder, as in webmail: no answering drafts, no
         // archiving what is archived, in Spam or in Trash, and Trash
@@ -933,10 +929,10 @@ impl MailWindow {
                     .on_click(act(Act::Archive)),
             );
         }
-        if let Some(inbox) = to_inbox {
+        if to_inbox {
             main.item(
                 plain("context-to-inbox", "inbox", &tr!("menu-move-to-inbox"))
-                    .on_click(act(Act::MoveTo(inbox))),
+                    .on_click(act(Act::ToInbox)),
             );
         }
         main.item(if role == Role::Trash {

@@ -71,6 +71,7 @@ mod mail_drag;
 mod mail_providers;
 mod meeting;
 mod menu_page;
+mod moves;
 mod nav;
 mod nav_menu;
 mod notched;
@@ -447,6 +448,8 @@ enum Act {
     Delete,
     Spam,
     MoveTo(FolderId),
+    /// Back to the inbox of the account each message is in.
+    ToInbox,
     Read(bool),
     Star(bool),
     Important(bool),
@@ -2925,6 +2928,20 @@ impl MailWindow {
             .or_else(|| self.accounts.first().map(|a| a.id))
     }
 
+    /// The account of the mail `keys`: the one they are all in, else the
+    /// list's. A list of All Accounts and search results show mail of any.
+    fn account_of_lines(&self, keys: &[EntryKey]) -> Option<AccountId> {
+        if self.listed_folder().is_none()
+            && let Ok(mail) = &self.mail
+        {
+            let ids: Vec<MessageId> = keys.iter().flat_map(|k| mail.entry_messages(*k)).collect();
+            if let [(account, _)] = mail.by_account(&ids)[..] {
+                return Some(account);
+            }
+        }
+        self.account()
+    }
+
     // Changes
 
     /// The lines an action applies to: the ticked ones, else the open
@@ -2997,18 +3014,19 @@ impl MailWindow {
             let ids: Vec<MessageId> = keys.iter().flat_map(|k| mail.entry_messages(*k)).collect();
             mail.with_copies(&ids)
         };
-        let account = self.account();
-        let in_spam = self.folder_role() == Role::Junk;
-        let trash = account.and_then(|a| mail.trash_folder(a));
+        let role = self.folder_role();
+        let in_spam = role == Role::Junk;
         let for_good = matches!(act, Act::Delete)
-            && match (trash, folder) {
-                (None, _) => true,
-                (Some(trash), Some(folder)) => folder == trash,
-                // Search results: all of them are in Trash already.
-                (Some(trash), None) => keys
-                    .iter()
-                    .flat_map(|k| messages_in(*k))
-                    .all(|id| mail.message_folders(id).contains(&trash)),
+            && match folder {
+                Some(folder) => self
+                    .tree
+                    .account_of(folder)
+                    .and_then(|a| mail.trash_folder(a))
+                    .is_none_or(|trash| trash == folder),
+                None => {
+                    let ids: Vec<MessageId> = keys.iter().flat_map(|k| messages_in(*k)).collect();
+                    moves::deletes_for_good(mail, &ids)
+                }
             };
         if matches!(act, Act::Delete) && announce && self.delete_needs_asking(count, for_good) {
             self.ask_delete(keys, for_good, cx);
@@ -3084,37 +3102,29 @@ impl MailWindow {
                 self.remove_lines(&keys, cx);
                 (Command::Unsnooze(ids), undo)
             }
-            Act::Archive | Act::Delete | Act::Spam | Act::MoveTo(_) => {
-                let ids: Vec<MessageId> = keys.iter().flat_map(|k| messages_in(*k)).collect();
-                let target = match act {
-                    // In Spam, "Not spam" takes it back to the inbox.
-                    Act::Spam if in_spam => {
-                        Some(account.and_then(|a| self.tree.role_folder(a, Role::Inbox))?)
-                    }
-                    Act::Spam => {
-                        let junk = self
-                            .account()
-                            .and_then(|a| self.tree.role_folder(a, Role::Junk));
-                        match junk {
-                            Some(junk) => Some(junk),
-                            None => {
-                                self.show_snackbar(
-                                    katna_i18n::tr!("toast-no-spam-folder"),
-                                    None,
-                                    cx,
-                                );
-                                return None;
-                            }
+            Act::Archive | Act::Delete | Act::Spam | Act::ToInbox | Act::MoveTo(_) => {
+                let mut ids: Vec<MessageId> = keys.iter().flat_map(|k| messages_in(*k)).collect();
+                // In Spam, "Not spam" takes it back to the inbox.
+                let to_inbox = act == Act::ToInbox || (act == Act::Spam && in_spam);
+                // A list of several accounts, or of search results, gives
+                // whole conversations.
+                if folder.is_none() && to_inbox && role != Role::Other {
+                    ids = moves::in_role(mail, &self.tree, ids, role);
+                } else if folder.is_none() && act == Act::Spam {
+                    ids = moves::received(mail, &self.tree, ids);
+                }
+                let command = match act {
+                    Act::Archive => Command::Archive(ids.clone()),
+                    Act::Delete => Command::Delete(ids.clone()),
+                    Act::MoveTo(target) => Command::Move(ids.clone(), target),
+                    _ if to_inbox => moves::to_role(mail, &self.tree, &ids, Role::Inbox)?,
+                    _ => match moves::to_role(mail, &self.tree, &ids, Role::Junk) {
+                        Some(command) => command,
+                        None => {
+                            self.show_snackbar(katna_i18n::tr!("toast-no-spam-folder"), None, cx);
+                            return None;
                         }
-                    }
-                    Act::MoveTo(target) => Some(target),
-                    _ => None,
-                };
-                let command = match (act, target) {
-                    (Act::Archive, _) => Command::Archive(ids.clone()),
-                    (Act::Delete, _) => Command::Delete(ids.clone()),
-                    (_, Some(target)) => Command::Move(ids.clone(), target),
-                    _ => return None,
+                    },
                 };
                 // Deleting on an account without a Trash folder, or in
                 // Trash itself, is for good (as the daemon does it), so
@@ -3123,19 +3133,16 @@ impl MailWindow {
                 let undo = match folder {
                     _ if for_good => None,
                     Some(folder) => Some(Command::Move(ids, folder)),
-                    None => {
-                        let all_mail = account.and_then(|a| self.tree.role_folder(a, Role::All));
-                        let to = match act {
-                            Act::Archive => account.and_then(|a| {
-                                self.tree
-                                    .role_folder(a, Role::Archive)
-                                    .or_else(|| self.tree.role_folder(a, Role::All))
-                            }),
-                            Act::Delete => trash,
-                            _ => target,
-                        };
-                        move_back(mail, all_mail, &ids, to)
-                    }
+                    None => moves::back(mail, &self.tree, &ids, |a| match act {
+                        Act::Archive => self
+                            .tree
+                            .role_folder(a, Role::Archive)
+                            .or_else(|| self.tree.role_folder(a, Role::All)),
+                        Act::Delete => mail.trash_folder(a),
+                        Act::MoveTo(target) => Some(target),
+                        _ if to_inbox => self.tree.role_folder(a, Role::Inbox),
+                        _ => self.tree.role_folder(a, Role::Junk),
+                    }),
                 };
                 let advanced = self.remove_lines(&keys, cx);
                 // Undo brings the conversation back and opens it again.
@@ -3168,6 +3175,11 @@ impl MailWindow {
             )),
             Act::Spam => Some(katna_i18n::tr!(
                 "toast-spam",
+                count = count as u64,
+                kind = kind
+            )),
+            Act::ToInbox => Some(katna_i18n::tr!(
+                "toast-moved",
                 count = count as u64,
                 kind = kind
             )),
@@ -4512,42 +4524,6 @@ impl Focusable for MailWindow {
 }
 
 /// The card that fills the page for the welcome and error pages.
-/// What moves `ids` back after a move to `to`: each goes back to the
-/// folder the daemon takes it out of (not `to`, and not All Mail when it
-/// is somewhere else too, as `katna_sync::ops::move_messages` picks it).
-/// `None` when none of them moves.
-fn move_back(
-    mail: &Mail,
-    all_mail: Option<FolderId>,
-    ids: &[MessageId],
-    to: Option<FolderId>,
-) -> Option<Command> {
-    let mut back: Vec<(FolderId, Vec<MessageId>)> = Vec::new();
-    for &id in ids {
-        let Some(from) = mail
-            .message_folders(id)
-            .into_iter()
-            .filter(|f| Some(*f) != to)
-            .min_by_key(|f| Some(*f) == all_mail)
-        else {
-            continue;
-        };
-        match back.iter_mut().find(|(folder, _)| *folder == from) {
-            Some((_, ids)) => ids.push(id),
-            None => back.push((from, vec![id])),
-        }
-    }
-    let mut moves: Vec<Command> = back
-        .into_iter()
-        .map(|(folder, ids)| Command::Move(ids, folder))
-        .collect();
-    match moves.len() {
-        0 => None,
-        1 => moves.pop(),
-        _ => Some(Command::Several(moves)),
-    }
-}
-
 fn page_card(th: &Theme) -> gpui::Div {
     div()
         .flex_1()

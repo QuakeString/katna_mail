@@ -1117,6 +1117,28 @@ impl Mail {
             .map(|m| m.account)
     }
 
+    /// `ids` by the account each message is in, in the order given.
+    /// Messages gone from the store are left out.
+    pub fn by_account(&self, ids: &[MessageId]) -> Vec<(AccountId, Vec<MessageId>)> {
+        let stored = self.store.messages_by_id(ids).unwrap_or_else(|err| {
+            tracing::warn!("reading the accounts of messages: {err}");
+            Vec::new()
+        });
+        let account_of: HashMap<MessageId, AccountId> =
+            stored.iter().map(|m| (m.id, m.account)).collect();
+        let mut out: Vec<(AccountId, Vec<MessageId>)> = Vec::new();
+        for &id in ids {
+            let Some(&account) = account_of.get(&id) else {
+                continue;
+            };
+            match out.iter_mut().find(|(a, _)| *a == account) {
+                Some((_, ids)) => ids.push(id),
+                None => out.push((account, vec![id])),
+            }
+        }
+        out
+    }
+
     /// What a task made from line `key` holds: the conversation's subject
     /// (its first message's) and the newest message's Message-ID.
     pub fn task_source(&self, key: EntryKey) -> Option<(String, String)> {

@@ -2177,7 +2177,10 @@ window keeps the desktop's frame (§13.1) and changes what is inside it:
   lists stand alone at the top, without the heading, followed by the
   account's folders they leave out (Snoozed, Archive), its Labels and its
   other folders; Gmail's own `[Gmail]` label is not repeated there
-  (`Tree::lone_rows`). The lists are read like
+  (`Tree::lone_rows`). Report spam, Not spam, Move to Inbox and Undo in
+  these lists and in search results take the folder of each message's own
+  account (`window/moves.rs`), since mail never moves between accounts;
+  reporting a conversation leaves the user's own sent mail where it is. The lists are read like
   search results (no one listed folder), merged by date in
   `Store::spread_threads` and `spread_message_ids`, which show server
   copies of one message once. The unified Inbox has inbox tabs shared by

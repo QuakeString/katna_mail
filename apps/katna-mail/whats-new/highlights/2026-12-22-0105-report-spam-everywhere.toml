@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+title = "Report spam works from every list"
+text = """
+In All Accounts and in search results, Report spam, Not spam and Move to
+Inbox now use the folders of the account each mail is in. Before, mail of
+another account than the one on show could come straight back. Your own
+replies in a reported conversation stay in Sent.
+"""

@@ -638,3 +638,27 @@ fn labels_only_on_gmail_and_only_user_labels() {
         Err(ChangeError::Invalid(_))
     ));
 }
+
+/// Mail moves within its own account only: a folder of another one is
+/// refused before anything changes, so an app that names the wrong one
+/// (Report spam in All Accounts once did) reports nothing at all.
+#[test]
+fn a_folder_of_another_account_takes_no_mail() {
+    let (_tmp, mut store, account, _server) = setup_synced();
+    let inbox = folder(&store, account, "INBOX");
+    let id = message_at(&store, inbox, 0);
+    let other = store
+        .add_account(katna_core::AccountKind::Imap, "Kay", "kay@example.net")
+        .unwrap()
+        .id;
+    let mut batch = store.mail_batch().unwrap();
+    let spam = batch
+        .upsert_folder(other, "Spam", Some(katna_store::FolderRole::Junk))
+        .unwrap();
+    batch.commit().unwrap();
+
+    let refused = ops::move_messages(&mut store, &[id], spam);
+    assert!(matches!(refused, Err(ChangeError::UnknownFolder(f)) if f == spam.0));
+    assert!(store.due_ops(account, NOW, 10).unwrap().is_empty());
+    assert_eq!(store.locations(id).unwrap()[0].folder, inbox);
+}

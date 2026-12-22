@@ -285,8 +285,11 @@ impl MailWindow {
         };
         if !held {
             self.folder_pick = None;
-            if let (Some(mode), Some(account)) = (toolbar, self.account()) {
-                let keys = self.target_keys();
+            let Some(mode) = toolbar else {
+                return;
+            };
+            let keys = self.target_keys();
+            if let Some(account) = self.account_of_lines(&keys) {
                 self.open_folder_pick(mode, PickFrom::Toolbar, account, keys, cx);
             }
         }
